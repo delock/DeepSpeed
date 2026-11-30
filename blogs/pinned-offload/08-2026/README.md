@@ -165,7 +165,7 @@ The [benchmark README](https://github.com/sfc-gh-truwase/DeepSpeedExamples/tree/
 
 ## Best practices
 
-- **Keep pinning on.** It helped every workload we measured; turn it off only when the job cannot lock enough host memory for its offloaded buffers.
+- **Keep pinning on.** It helped every workload we measured; turn it off only when the job cannot lock enough host memory for its offloaded buffers. Pinning has an upfront cost: allocating a pinned buffer faults in and registers every page, so it pays off for buffers reused step after step, as offloaded buffers are. For a one-off transfer of a large buffer, that setup can outweigh the faster copy.
 - **Bind each rank to its accelerator's NUMA node.** On the H200, with pinned memory and threads set, binding cores was enough. If pinning is not an option, use DeepSpeed's launcher with core binding turned on, which binds each rank's memory as well as its cores; binding cores alone is not enough for pageable memory.
 - **Give a CPU optimizer all the cores its rank owns.**
 - **Measure on your own host, against a bound baseline.** Results do not transfer between machines.
