@@ -5,10 +5,13 @@ and job IDs are in the hidden source comments below and in ARXIV_DRAFT.md as of 
 
 Blocks publish:
 - Intel Arc Pro B60: every result (single and multi-device) is not collected.
-- Ascend 910B4: bound reruns of the single-device rows and the copy bandwidth (the earlier unbound numbers are
-  hidden as pending), the Qwen3.5-4B saved-activation row, and the multi-device results, including all-NPU copy bandwidth.
-- Ascend and B60 single-device rows and one-device copies under launcher binding instead of numactl
-  (EXPERIMENTS_HANDOFF.md section 2, item 10; H200 collected).
+- Ascend 910B3: results are in PR #2 (sfc-gh-truwase/DeepSpeed), under review. Before publishing them, confirm the NUMA
+  node each card is attached to (from the host's PCIe topology) and that every run bound to it: the NPUs report
+  numa_node=-1, and the 2026-11-25/28 runs bound node 0 (single device) and node = rank on cards 8-15 (eight cards)
+  without that check.
+- Binding rule (user, 2026-12-01; replaces the 2026-11-13 launcher-only rule): each machine is bound the way its users
+  would have to, as listed in the Methodology table. Use the launcher's own binding where the accelerator reports its
+  NUMA node and the launcher's placement matches it; otherwise bind each rank explicitly to its accelerator's node.
 - Figures (media/) and the contributor list.
 - Switch the DeepSpeedExamples links to deepspeedai/DeepSpeedExamples master once the branch merges.
 -->
@@ -45,18 +48,34 @@ We ran every workload on three accelerator types; the training workloads used tw
 | Accelerator | Qwen3 (dense) | Qwen3.5 (hybrid linear and full attention) |
 |-------------|---------------|--------------------------------------------|
 | NVIDIA H200 | 8B; 32B for multi-device optimizer offload | 9B; 27B for multi-device optimizer offload |
-| Huawei Ascend 910B4 | 4B | 4B |
+| Huawei Ascend 910B3 | 4B | 4B |
 | Intel Arc Pro B60 | *pending* | *pending* |
 
-<!-- TODO: B60 model sizes once collected (BLOG_PLAN.md: Qwen3-0.6B or 1.7B, Qwen3.5-0.8B or 2B, by host RAM); Ascend multi-device model sizes. -->
+<!-- TODO: B60 model sizes once collected (BLOG_PLAN.md: Qwen3-0.6B or 1.7B, Qwen3.5-0.8B or 2B, by host RAM). -->
+
+### Methodology
 
 Every run is on a single host (multi-node runs were not tested), with randomly initialized models in bf16 at batch size 1. We picked a model size or sequence length that needs offload for stable training: without it, training either runs out of accelerator memory or runs so close to the limit that a small change can push it over. Model size and sequence length differ by machine, so compare results within a column, not across columns. <!-- Fit evidence (H200, ARXIV_DRAFT.md at 3d2fd3b). Saved-activation lengths are measured against training without checkpointing, its no-recomputation counterpart; plain checkpointing still fits them. single-device checkpoint offload 256K: plain checkpointing runs out of device memory on Qwen3.5-9B and fits Qwen3-8B with 3.7 GB to spare. Single-device saved-activation 64K: offloaded activations are about 7.3 MB per token per rank (about 480 GB at 64K), far beyond 141 GB, so no-offload training cannot fit (arithmetic, not a measured wall). Single-device model-tensor 4K: Qwen3-8B with AdamW on the GPU needs about 128 GB for weights, gradients, and optimizer state before activations (arithmetic, not measured). 8xH200 optimizer offload 4K: GPU AdamW does not fit Qwen3-32B and fits Qwen3.5-27B with about 14.5 GB to spare. 8xH200 checkpoint offload 256K per GPU: past the checkpointing-only walls (233,472 and 208,896 tokens per GPU). 8xH200 saved-activation 16K per GPU: past the no-checkpointing walls (14,336 and 10,240). Ascend and B60 lengths should follow the same rule. --> The benchmark README lists hardware and software versions.
+
+Machines differ in what they tell a launcher about placement, so we bound each one the way its users would have to:
+
+| | H200 | Ascend 910B3 | Arc Pro B60 |
+|---|---|---|---|
+| Host CPU | 2× Intel Xeon 8488C, 2 NUMA nodes | Huawei Kunpeng 920, 8 NUMA nodes | *pending* |
+| Accelerators in the host (used) | 8 (8) | 16 (8) | *pending* |
+| Accelerator reports its NUMA node | Yes | No | *pending* |
+| How each rank was bound | DeepSpeed's launcher | Explicitly, to its accelerator's NUMA node | *pending* |
+
+Each speedup compares pageable and pinned memory under the same binding, with each process's cores and memory on its accelerator's NUMA node. On the H200, each GPU reports its node, so we could confirm that DeepSpeed's launcher, which assigns cores in rank order, puts each rank on its GPU's node, and we used the launcher's binding. The Ascend NPUs report no node, so no launcher can place a rank by its accelerator; there, as any user of that machine would have to, we bound each rank to the node its card is attached to. The framework comparison below uses only the H200, where the launchers can be compared on equal terms.
+
+<!-- Sources: H200 host (EXPERIMENTS_HANDOFF.md huge-pages setup): 192 CPUs, GPU0-3 on node 0, GPU4-7 on node 1. Ascend host (PR #2): 16-card Atlas A3, 64 GB cards, 320 CPUs, NPU PCI numa_node=-1. TODO: Ascend card-to-node mapping (see editor notes); B60 host. -->
+
 
 ### Single device: pinning speedup
 
 <!-- FIGURE: media/single_device.png — pin speedup per workload, one panel per machine, Qwen3 and Qwen3.5 as separate bars. -->
 
-| Workload | Model | H200 (Tokens) | Ascend 910B4 (Tokens) | Arc Pro B60 (Tokens) |
+| Workload | Model | H200 (Tokens) | Ascend 910B3 (Tokens) | Arc Pro B60 (Tokens) |
 |----------|-------|---------------|-----------------------|----------------------|
 | Model-tensor offload | Qwen3 | **2.73×** (4K) | *pending* | *pending* |
 | | Qwen3.5 | **2.78×** (4K) | *pending* | *pending* |
@@ -65,15 +84,15 @@ Every run is on a single host (multi-node runs were not tested), with randomly i
 | Saved-activation offload | Qwen3 | **2.74×** (64K) | *pending* | *pending* |
 | | Qwen3.5 | **3.79×** (64K) | *pending* | *pending* |
 
-<!-- TODO: Ascend column from the bound rerun; B60 column (model sizes per BLOG_PLAN.md). Earlier unbound Ascend placeholders, not publishable under the launcher-binding rule: Qwen3-4B model-tensor 1.85x (1K), 1.47x (2K), checkpoint 1.23x (8K), saved-activation 1.14x (2K); Qwen3.5-4B model-tensor 1.32x (512), 1.29x (1K), checkpoint 1.08x (8K). -->
+<!-- TODO: Ascend 910B3 column from PR #2; B60 column (model sizes per BLOG_PLAN.md). Earlier unbound Ascend 910B4 placeholders, not publishable because they are unbound: Qwen3-4B model-tensor 1.85x (1K), 1.47x (2K), checkpoint 1.23x (8K), saved-activation 1.14x (2K); Qwen3.5-4B model-tensor 1.32x (512), 1.29x (1K), checkpoint 1.08x (8K). -->
 
-Speedup is the pageable step time divided by the pinned step time, with both runs under DeepSpeed's launcher binding (the process's cores and memory on the accelerator's NUMA node), the fairest pageable baseline we found. Where a speedup comes from a bound run, the binding is a launcher's own, never an external tool; the benchmark README notes the few supporting results that were bound with numactl instead. On the H200, the 256K checkpoint-offload steps pack 4K-token samples, while saved-activation offload trains one 64K-token sequence. torchrun's binding covers CPU cores only, so it left H200 pageable steps up to 1.6× slower; its pin ratios ran 1.31× to 5.94×, against 1.15× to 3.79× with memory bound as well, overstating what pinning adds to a well-placed job.
+Speedup is the pageable step time divided by the pinned step time, with both runs bound as described in the methodology, the fairest pageable baseline we found. On the H200, the 256K checkpoint-offload steps pack 4K-token samples, while saved-activation offload trains one 64K-token sequence. torchrun's binding covers CPU cores only, so it left H200 pageable steps up to 1.6× slower; its pin ratios ran 1.31× to 5.94×, against 1.15× to 3.79× with memory bound as well, overstating what pinning adds to a well-placed job.
 
 Pinning helped every workload on every machine we measured. The gain tracks how much of the step is copying: on the H200, model-tensor and saved-activation offload move the most data and gain the most, while checkpoint offload copies one tensor per layer and gains least. Qwen3.5 saved-activation offload gains most of all, plausibly because its linear-attention layers add compute only linearly with sequence length, so copies stay most of the step.
 
 ### Multiple devices: pinning, NUMA placement, and CPU threads
 
-With several ranks on one host, the ranks share host memory, sockets, and cores, so placement and threads start to matter alongside pinning. The tables below start from an untuned launch (ranks unbound, memory pageable even though DeepSpeed pins by default, one OpenMP thread per rank), on 8×H200. Each number is the untuned step time divided by the step time with the named setting changed; **All** changes every setting that applies to the workload. NUMA binding and **All** use DeepSpeed's launcher binding, except where noted below.
+With several ranks on one host, the ranks share host memory, sockets, and cores, so placement and threads start to matter alongside pinning. The tables below start from an untuned launch (ranks unbound, memory pageable even though DeepSpeed pins by default, one OpenMP thread per rank), on 8×H200. Each number is the untuned step time divided by the step time with the named setting changed; **All** changes every setting that applies to the workload. NUMA binding and **All** use each machine's binding from the methodology, except where noted below.
 
 <!-- FIGURE: media/levers.png — speedup from the untuned launch for each setting alone and all together, one group per workload, one panel per machine. -->
 
@@ -93,7 +112,7 @@ With several ranks on one host, the ranks share host memory, sockets, and cores,
 | Activation checkpoint offload, Qwen3.5-9B, 256K tokens per GPU | 1.22× | 1.12× | — | **1.22×** |
 | Saved-activation offload, Qwen3.5-9B, 16K tokens per GPU | 5.79× | 2.78× | — | **7.14×** |
 
-*Ascend 910B4 and Arc Pro B60 multi-device results: pending.* <!-- TODO: Ascend 910B4 and Arc Pro B60 multi-device tables. -->
+*Ascend 910B3 and Arc Pro B60 multi-device results: pending.* <!-- TODO: Ascend 910B3 tables from PR #2; Arc Pro B60 tables. -->
 
 <!-- Sources, optimizer offload: Pinning, NUMA binding, and All from job-20261113T151443Z, all against that job's untuned launch (torchrun unbound, one thread). Qwen3-32B untuned 28.83 s; pinned 17.18 s (1.68x); torchrun --numa-binding=node 32.52 s (0.89x); deepspeed --bind_cores_to_rank pageable 15.35 s (1.88x), pinned 9.71 s (2.97x). Qwen3.5-27B untuned 22.82 s; pinned 14.06 s (1.62x); torchrun binding 21.33 s (1.07x); DeepSpeed launcher pageable 12.61 s (1.81x), pinned 7.97 s (2.86x). CPU threads from job-20261111T024327Z (unbound, 12 threads, pageable): 30.16 -> 20.02 s (1.51x), 22.71 -> 14.67 s (1.55x). Earlier drafts divided the Nov 11 untuned step by later launcher times (3.08x, 1.96x, 2.84x, 1.80x); replaced 2026-11-14. Activation checkpoint: job-20261112T192249Z. Saved-activation: job-20261110T223544Z. -->
 
@@ -119,12 +138,12 @@ The step-time gains come from faster copies. The table gives the pinned speedup 
 |---------|-----------|--------------------|---------------------|
 | H200 | Host to device | **5.3×** | **3.3×** |
 | H200 | Device to host | **3.1×** | **1.7×** |
-| Ascend 910B4 | Host to device | *pending* | *pending* |
-| Ascend 910B4 | Device to host | *pending* | *pending* |
+| Ascend 910B3 | Host to device | *pending* | *pending* |
+| Ascend 910B3 | Device to host | *pending* | *pending* |
 | Arc Pro B60 | Host to device | *pending* | *pending* |
 | Arc Pro B60 | Device to host | *pending* | *pending* |
 
-<!-- Sources: ARXIV_DRAFT.md at 3d2fd3b single-device and all-GPUs-copying microbench tables. H200 one device under deepspeed --bind_cores_to_rank --bind_core_list=0-47: 10.36 -> 55.40 and 17.59 -> 54.95 GB/s (job-20261113T215205Z, median of 3); all eight under deepspeed --bind_cores_to_rank, per GPU: 8.57 -> 27.91 and 15.00 -> 26.18 GB/s (job-20261113T151443Z; torchrun --numa-binding=node 8.62 -> 28.00 and 15.03 -> 26.30; torchrun unbound pinned D2H 21.22 GB/s, 19% below DeepSpeed's launcher). Ascend one device, hidden as pending: 6.48 -> 25.97 and 6.71 -> 26.49 GB/s (4.0x / 3.9x, unbound placeholder). -->
+<!-- Sources: ARXIV_DRAFT.md at 3d2fd3b single-device and all-GPUs-copying microbench tables. H200 one device under deepspeed --bind_cores_to_rank --bind_core_list=0-47: 10.36 -> 55.40 and 17.59 -> 54.95 GB/s (job-20261113T215205Z, median of 3); all eight under deepspeed --bind_cores_to_rank, per GPU: 8.57 -> 27.91 and 15.00 -> 26.18 GB/s (job-20261113T151443Z; torchrun --numa-binding=node 8.62 -> 28.00 and 15.03 -> 26.30; torchrun unbound pinned D2H 21.22 GB/s, 19% below DeepSpeed's launcher). Ascend 910B4 one device, hidden as pending: 6.48 -> 25.97 and 6.71 -> 26.49 GB/s (4.0x / 3.9x, unbound placeholder). -->
 
 Only part of a step is copying: on one H200, host-to-device copies were 5.3× faster and device-to-host copies 3.1× faster, while training steps were 1.15× to 3.79× faster. With all eight H200 GPUs copying, pinned bandwidth per GPU halves while pageable bandwidth falls only 15–17%, so the speedup shrinks. The halving is consistent with GPU pairs sharing PCIe switch uplinks on our server, though a cap on total host bandwidth would look the same; pageable copies are limited by CPU staging rather than the link. Pinned copies in eight-GPU training ran at the same ceiling as this benchmark. Placement also starts to reach pinned copies: with all eight GPUs copying, unbound pinned device-to-host copies were 19% slower than under either launcher's binding, while with one GPU they were unchanged.
 
@@ -148,7 +167,7 @@ We compared four PyTorch training frameworks: PyTorch itself (including FSDP), H
 | Hugging Face Transformers and Accelerate | Through PyTorch's allocator; offload is delegated to DeepSpeed or FSDP | Binds cores near each GPU, not memory | One by default on GPUs; set by the user |
 | Megatron-LM, with Transformer Engine | Through PyTorch's allocator; on by default for offload | Left to the user | Left to the user |
 
-<!-- Sources and the exact flags per framework: ARXIV_DRAFT.md at 3d2fd3b ("Across the PyTorch ecosystem"). DeepSpeed defaults verified in deepspeed/runtime/zero/offload_config.py, runtime/activation_checkpointing/offload_activations.py, launcher/launch.py, and utils/numa.py. -->
+<!-- Sources and the exact flags per framework: ARXIV_DRAFT.md at 3d2fd3b ("Across the PyTorch ecosystem"). DeepSpeed defaults verified in deepspeed/runtime/zero/offload_config.py, runtime/activation_checkpointing/offload_activations.py, launcher/launch.py, and utils/numa.py. The Accelerate and Megatron-LM rows are what the frameworks offer, read from their code; their binding was not timed (user, 2026-12-01), so make no performance claim for them. Accelerate's CPU affinity runs only on CUDA and only when an Accelerator or PartialState is created (accelerate/utils/environment.py). -->
 
 In short, DeepSpeed covers all three settings with the least setup: pinning is on by default, and one launcher option binds each rank's cores and memory and sets its threads to match. Elsewhere, users reach the same settings only by configuring them separately; torchrun, for example, leaves a CPU optimizer on one thread per rank unless the user changes it.
 
@@ -158,6 +177,7 @@ Can launcher binding replace binding each process by hand with a low-level tool 
 
 - **DeepSpeed's launcher** assigns cores by rank order, not by each accelerator's location, so it binds correctly only when that order lines up with the accelerators' NUMA nodes, as on our H200 host. Its memory binding is strict, so a rank cannot spill to the other node when its own fills up. On a multi-socket host, a single process binds memory only when told which cores to use.
 - **torchrun** binds cores but not memory, which leaves pageable training steps slow, and it does not set threads to match the binding.
+- **Accelerators that do not report their NUMA node**, such as the Ascend NPUs on our host, leave every launcher without the information it needs to place a rank by its accelerator, so users must bind each rank themselves. A launcher option that takes each accelerator's node from the user would close this gap.
 
 <!-- Evidence: ARXIV_DRAFT.md at 3d2fd3b. Single H200 (job-20261113T215205Z), DeepSpeed launcher vs per-process numactl --cpunodebind --preferred, pageable -> pinned: model-tensor 10.55 -> 3.86 vs 10.36 -> 3.75 s; checkpoint 256K 52.07 -> 45.44 vs 52.04 -> 45.42 s; saved-activation 64K 90.81 -> 33.11 vs 89.91 -> 33.06 s. 8xH200: saved-activation pin 2.53x vs 2.56x (Qwen3-8B), 2.57x vs 2.55x (Qwen3.5-9B); optimizer offload 15.41 -> 9.78 vs 15.53 -> 9.73 s; copies within 0.4 GB/s. torchrun pageable lags (single H200 saved-activation 124.67 s vs 90.81 s), pinned ties. Gaps from deepspeed/utils/numa.py (cores by local rank; -m only when a rank's cores fit one node; no core list = all physical cores, so no -m with one process) and torch/numa/binding.py (numactl --physcpubind only). Because the launcher matches numactl, the numactl-bound H200 results the blog still cites (registration, huge pages, backend tie) carry over; a launcher rerun is not required. -->
 
@@ -166,7 +186,7 @@ The [benchmark README](https://github.com/sfc-gh-truwase/DeepSpeedExamples/tree/
 ## Best practices
 
 - **Keep pinning on.** It helped every workload we measured; turn it off only when the job cannot lock enough host memory for its offloaded buffers. Pinning has an upfront cost: allocating a pinned buffer faults in and registers every page, so it pays off for buffers reused step after step, as offloaded buffers are. For a one-off transfer of a large buffer, that setup can outweigh the faster copy.
-- **Bind each rank to its accelerator's NUMA node.** On the H200, with pinned memory and threads set, binding cores was enough. If pinning is not an option, use DeepSpeed's launcher with core binding turned on, which binds each rank's memory as well as its cores; binding cores alone is not enough for pageable memory.
+- **Bind each rank to its accelerator's NUMA node.** On the H200, with pinned memory and threads set, binding cores was enough. If pinning is not an option, use DeepSpeed's launcher with core binding turned on, which binds each rank's memory as well as its cores; binding cores alone is not enough for pageable memory. If your accelerator does not report its NUMA node, find the node each card is attached to and bind each rank to it yourself.
 - **Give a CPU optimizer all the cores its rank owns.**
 - **Measure on your own host, against a bound baseline.** Results do not transfer between machines.
 - **Don't count on huge pages or a different pinning backend for speed.** On the H200, huge pages changed step time by at most 4%, and the two backends tied.
