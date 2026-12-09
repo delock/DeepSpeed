@@ -4,7 +4,7 @@ setup, method, reproduction commands) lives in the DeepSpeedExamples benchmarks/
 and job IDs are in the hidden source comments below and in ARXIV_DRAFT.md as of commit 3d2fd3b (git history). Headings follow the blog layout in LAYOUT.md.
 
 Blocks publish:
-- Intel Arc Pro B60: every result (single and multi-device) is not collected.
+- Intel Arc Pro B60: single-device results are collected
 - Ascend 910B3: results are in PR #2 (sfc-gh-truwase/DeepSpeed), under review. Before publishing them, confirm the NUMA
   node each card is attached to (from the host's PCIe topology) and that every run bound to it: the NPUs report
   numa_node=-1, and the 2026-11-25/28 runs bound node 0 (single device) and node = rank on cards 8-15 (eight cards)
@@ -49,26 +49,28 @@ We ran every workload on three accelerator types; the training workloads used tw
 |-------------|---------------|--------------------------------------------|
 | NVIDIA H200 | 8B; 32B for multi-device optimizer offload | 9B; 27B for multi-device optimizer offload |
 | Huawei Ascend 910B3 | 4B | 4B |
-| Intel Arc Pro B60 | *pending* | *pending* |
-
-<!-- TODO: B60 model sizes once collected (BLOG_PLAN.md: Qwen3-0.6B or 1.7B, Qwen3.5-0.8B or 2B, by host RAM). -->
+| Intel Arc Pro B60 | 1.7B | 2B |
 
 ### Methodology
 
-Every run is on a single host (multi-node runs were not tested), with randomly initialized models in bf16 at batch size 1. We picked a model size or sequence length that needs offload for stable training: without it, training either runs out of accelerator memory or runs so close to the limit that a small change can push it over. Model size and sequence length differ by machine, so compare results within a column, not across columns. <!-- Fit evidence (H200, ARXIV_DRAFT.md at 3d2fd3b). Saved-activation lengths are measured against training without checkpointing, its no-recomputation counterpart; plain checkpointing still fits them. single-device checkpoint offload 256K: plain checkpointing runs out of device memory on Qwen3.5-9B and fits Qwen3-8B with 3.7 GB to spare. Single-device saved-activation 64K: offloaded activations are about 7.3 MB per token per rank (about 480 GB at 64K), far beyond 141 GB, so no-offload training cannot fit (arithmetic, not a measured wall). Single-device model-tensor 4K: Qwen3-8B with AdamW on the GPU needs about 128 GB for weights, gradients, and optimizer state before activations (arithmetic, not measured). 8xH200 optimizer offload 4K: GPU AdamW does not fit Qwen3-32B and fits Qwen3.5-27B with about 14.5 GB to spare. 8xH200 checkpoint offload 256K per GPU: past the checkpointing-only walls (233,472 and 208,896 tokens per GPU). 8xH200 saved-activation 16K per GPU: past the no-checkpointing walls (14,336 and 10,240). Ascend and B60 lengths should follow the same rule. --> The benchmark README lists hardware and software versions.
+Every run is on a single host (multi-node runs were not tested), with randomly initialized models in bf16 at batch size 1. We picked a model size or sequence length that needs offload for stable training: without it, training either runs out of accelerator memory or runs so close to the limit that a small change can push it over. Model size and sequence length differ by machine, so compare results within a column, not across columns. <!-- Fit evidence (H200, ARXIV_DRAFT.md at 3d2fd3b). Saved-activation lengths are measured against training without checkpointing, its no-recomputation counterpart; plain checkpointing still fits them. single-device checkpoint offload 256K: plain checkpointing runs out of device memory on Qwen3.5-9B and fits Qwen3-8B with 3.7 GB to spare. Single-device saved-activation 64K: offloaded activations are about 7.3 MB per token per rank (about 480 GB at 64K), far beyond 141 GB, so no-offload training cannot fit (arithmetic, not a measured wall). Single-device model-tensor 4K: Qwen3-8B with AdamW on the GPU needs about 128 GB for weights, gradients, and optimizer state before activations (arithmetic, not measured). 8xH200 optimizer offload 4K: GPU AdamW does not fit Qwen3-32B and fits Qwen3.5-27B with about 14.5 GB to spare. 8xH200 checkpoint offload 256K per GPU: past the checkpointing-only walls (233,472 and 208,896 tokens per GPU). 8xH200 saved-activation 16K per GPU: past the no-checkpointing walls (14,336 and 10,240). Ascend lengths should follow the same rule.
+B60 fit evidence:
+- Saved-activation 8K rows: plain training without checkpointing fits up to 5120 tokens on Qwen3-1.7B (22.9 GB allocated) and runs out at 6144; on Qwen3.5-2B it fits up to 3072 (20.6 GB) and runs out at 4096. So 8K needs offload. Plain checkpointing still fits 8K easily.
+- Checkpoint-offload 32K rows: plain checkpointing fits 65536 tokens on both models and fails at 98304, so 32K is a headroom point, not a fit point. Offload lowers the peak from 12.6 / 14.7 GB to 9.1 / 11.7 GB.
+- Model-tensor 512 rows: GPU AdamW needs about 27.5 GB (Qwen3-1.7B) and 30.1 GB (Qwen3.5-2B) for weights, gradients and optimizer state before activations, more than the card has (arithmetic, not measured). -->
 
 Machines differ in what they tell a launcher about placement, so we bound each one the way its users would have to:
 
 | | H200 | Ascend 910B3 | Arc Pro B60 |
 |---|---|---|---|
-| Host CPU | 2× Intel Xeon 8488C, 2 NUMA nodes | Huawei Kunpeng 920, 8 NUMA nodes | *pending* |
-| Accelerators in the host (used) | 8 (8) | 16 (8) | *pending* |
-| Accelerator reports its NUMA node | Yes | No | *pending* |
-| How each rank was bound | DeepSpeed's launcher | Explicitly, to its accelerator's NUMA node | *pending* |
+| Host CPU | 2× Intel Xeon 8488C, 2 NUMA nodes | Huawei Kunpeng 920, 8 NUMA nodes | 2× Intel Xeon Platinum 8592+, 4 NUMA nodes |
+| Accelerators in the host (used) | 8 (8) | 16 (8) | 2 (1) |
+| Accelerator reports its NUMA node | Yes | No | Yes |
+| How each rank was bound | DeepSpeed's launcher | Explicitly, to its accelerator's NUMA node | DeepSpeed's launcher |
 
 Each speedup compares pageable and pinned memory under the same binding, with each process's cores and memory on its accelerator's NUMA node. On the H200, each GPU reports its node, so we could confirm that DeepSpeed's launcher, which assigns cores in rank order, puts each rank on its GPU's node, and we used the launcher's binding. The Ascend NPUs report no node, so no launcher can place a rank by its accelerator; there, as any user of that machine would have to, we bound each rank to the node its card is attached to. The framework comparison below uses only the H200, where the launchers can be compared on equal terms.
 
-<!-- Sources: H200 host (EXPERIMENTS_HANDOFF.md huge-pages setup): 192 CPUs, GPU0-3 on node 0, GPU4-7 on node 1. Ascend host (PR #2): 16-card Atlas A3, 64 GB cards, 320 CPUs, NPU PCI numa_node=-1. TODO: Ascend card-to-node mapping (see editor notes); B60 host. -->
+<!-- Sources: H200 host (EXPERIMENTS_HANDOFF.md huge-pages setup): 192 CPUs, GPU0-3 on node 0, GPU4-7 on node 1. Ascend host (PR #2): 16-card Atlas A3, 64 GB cards, 320 CPUs, NPU PCI numa_node=-1. TODO: Ascend card-to-node mapping (see editor notes). B60 host (lscpu): 2 sockets x 64 cores, 2 threads per core, 2 NUMA nodes per socket (node 0: CPUs 0-31 and 128-159). The card used (PCI 29:00.0) reports numa_node 0, so the single rank ran under deepspeed --bind_cores_to_rank --bind_core_list=0-15 (cores and memory on node 0, 16 OpenMP threads). -->
 
 
 ### Single device: pinning speedup
@@ -77,14 +79,14 @@ Each speedup compares pageable and pinned memory under the same binding, with ea
 
 | Workload | Model | H200 (Tokens) | Ascend 910B3 (Tokens) | Arc Pro B60 (Tokens) |
 |----------|-------|---------------|-----------------------|----------------------|
-| Model-tensor offload | Qwen3 | **2.73×** (4K) | *pending* | *pending* |
-| | Qwen3.5 | **2.78×** (4K) | *pending* | *pending* |
-| Activation checkpoint offload | Qwen3 | **1.15×** (256K) | *pending* | *pending* |
-| | Qwen3.5 | **1.15×** (256K) | *pending* | *pending* |
-| Saved-activation offload | Qwen3 | **2.74×** (64K) | *pending* | *pending* |
-| | Qwen3.5 | **3.79×** (64K) | *pending* | *pending* |
+| Model-tensor offload | Qwen3 | **2.73×** (4K) | *pending* | **1.40×** (512) |
+| | Qwen3.5 | **2.78×** (4K) | *pending* | **1.39×** (512) |
+| Activation checkpoint offload | Qwen3 | **1.15×** (256K) | *pending* | **1.02×** (32K) |
+| | Qwen3.5 | **1.15×** (256K) | *pending* | **1.01×** (32K) |
+| Saved-activation offload | Qwen3 | **2.74×** (64K) | *pending* | **1.42×** (8K) |
+| | Qwen3.5 | **3.79×** (64K) | *pending* | **1.41×** (8K) |
 
-<!-- TODO: Ascend 910B3 column from PR #2; B60 column (model sizes per BLOG_PLAN.md). Earlier unbound Ascend 910B4 placeholders, not publishable because they are unbound: Qwen3-4B model-tensor 1.85x (1K), 1.47x (2K), checkpoint 1.23x (8K), saved-activation 1.14x (2K); Qwen3.5-4B model-tensor 1.32x (512), 1.29x (1K), checkpoint 1.08x (8K). -->
+<!-- TODO: Ascend 910B3 column from PR #2. Earlier unbound Ascend 910B4 placeholders, not publishable because they are unbound: Qwen3-4B model-tensor 1.85x (1K), 1.47x (2K), checkpoint 1.23x (8K), saved-activation 1.14x (2K); Qwen3.5-4B model-tensor 1.32x (512), 1.29x (1K), checkpoint 1.08x (8K). -->
 
 Speedup is the pageable step time divided by the pinned step time, with both runs bound as described in the methodology, the fairest pageable baseline we found. On the H200, the 256K checkpoint-offload steps pack 4K-token samples, while saved-activation offload trains one 64K-token sequence. torchrun's binding covers CPU cores only, so it left H200 pageable steps up to 1.6× slower; its pin ratios ran 1.31× to 5.94×, against 1.15× to 3.79× with memory bound as well, overstating what pinning adds to a well-placed job.
 
@@ -140,10 +142,10 @@ The step-time gains come from faster copies. The table gives the pinned speedup 
 | H200 | Device to host | **3.1×** | **1.7×** |
 | Ascend 910B3 | Host to device | *pending* | *pending* |
 | Ascend 910B3 | Device to host | *pending* | *pending* |
-| Arc Pro B60 | Host to device | *pending* | *pending* |
-| Arc Pro B60 | Device to host | *pending* | *pending* |
+| Arc Pro B60 | Host to device | **1.80×** | *pending* |
+| Arc Pro B60 | Device to host | **1.06×** | *pending* |
 
-<!-- Sources: ARXIV_DRAFT.md at 3d2fd3b single-device and all-GPUs-copying microbench tables. H200 one device under deepspeed --bind_cores_to_rank --bind_core_list=0-47: 10.36 -> 55.40 and 17.59 -> 54.95 GB/s (job-20261113T215205Z, median of 3); all eight under deepspeed --bind_cores_to_rank, per GPU: 8.57 -> 27.91 and 15.00 -> 26.18 GB/s (job-20261113T151443Z; torchrun --numa-binding=node 8.62 -> 28.00 and 15.03 -> 26.30; torchrun unbound pinned D2H 21.22 GB/s, 19% below DeepSpeed's launcher). Ascend 910B4 one device, hidden as pending: 6.48 -> 25.97 and 6.71 -> 26.49 GB/s (4.0x / 3.9x, unbound placeholder). -->
+<!-- Sources: ARXIV_DRAFT.md at 3d2fd3b single-device and all-GPUs-copying microbench tables. H200 one device under deepspeed --bind_cores_to_rank --bind_core_list=0-47: 10.36 -> 55.40 and 17.59 -> 54.95 GB/s (job-20261113T215205Z, median of 3); all eight under deepspeed --bind_cores_to_rank, per GPU: 8.57 -> 27.91 and 15.00 -> 26.18 GB/s (job-20261113T151443Z; torchrun --numa-binding=node 8.62 -> 28.00 and 15.03 -> 26.30; torchrun unbound pinned D2H 21.22 GB/s, 19% below DeepSpeed's launcher). Ascend 910B4 one device, hidden as pending: 6.48 -> 25.97 and 6.71 -> 26.49 GB/s (4.0x / 3.9x, unbound placeholder). B60 one device under deepspeed --bind_cores_to_rank --bind_core_list=0-15, 256 MiB, median of 3 jobs: 15.15 -> 27.30 and 26.98 -> 28.49 GB/s (1.80x / 1.06x). -->
 
 Only part of a step is copying: on one H200, host-to-device copies were 5.3× faster and device-to-host copies 3.1× faster, while training steps were 1.15× to 3.79× faster. With all eight H200 GPUs copying, pinned bandwidth per GPU halves while pageable bandwidth falls only 15–17%, so the speedup shrinks. The halving is consistent with GPU pairs sharing PCIe switch uplinks on our server, though a cap on total host bandwidth would look the same; pageable copies are limited by CPU staging rather than the link. Pinned copies in eight-GPU training ran at the same ceiling as this benchmark. Placement also starts to reach pinned copies: with all eight GPUs copying, unbound pinned device-to-host copies were 19% slower than under either launcher's binding, while with one GPU they were unchanged.
 
