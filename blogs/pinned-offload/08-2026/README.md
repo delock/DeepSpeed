@@ -45,11 +45,11 @@ On a single accelerator, the two activation workloads also offload the optimizer
 
 We ran every workload on three accelerator types; the training workloads used two Hugging Face model families:
 
-| Accelerator | Qwen3 (dense) | Qwen3.5 (hybrid linear and full attention) |
-|-------------|---------------|--------------------------------------------|
-| NVIDIA H200 | 8B; 32B for multi-device optimizer offload | 9B; 27B for multi-device optimizer offload |
-| Huawei Ascend 910B3 | 4B | 4B |
-| Intel Arc Pro B60 | 1.7B | 2B |
+| Accelerator | Device memory | Qwen3 (dense) | Qwen3.5 (hybrid linear and full attention) |
+|-------------|---------------|---------------|--------------------------------------------|
+| NVIDIA H200 | 141 GB | 8B; 32B for multi-device optimizer offload | 9B; 27B for multi-device optimizer offload |
+| Huawei Ascend 910B3 |  | 4B | 4B |
+| Intel Arc Pro B60 | 24 GB | 1.7B | 2B |
 
 ### Methodology
 
